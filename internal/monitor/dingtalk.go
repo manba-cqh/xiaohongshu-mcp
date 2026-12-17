@@ -49,29 +49,52 @@ func dingURL(token, secret string, now time.Time) string {
 	return dingEndpoint + "?" + q.Encode()
 }
 
-func dingMessage(title string, comments []string, checked time.Time, link string) string {
-	line := func(s string) string { return strings.Join(strings.Fields(s), " ") }
-	text := fmt.Sprintf("【新消息%d条】\n【%s】", len(comments), line(title))
-	for _, comment := range comments {
-		text += "\n【" + line(comment) + "】"
-	}
-	if chars := []rune(text); len(chars) > 1200 {
-		text = string(chars[:1200]) + "…（更多请查看工作台）】"
-	}
-	return text + "\n\n检索推送时间：" + checked.Format(time.DateTime) + "\n链接🔗 " + link
-}
-
-func (s *Store) notifyDing(id, noteToken, title string, comments []string, checked time.Time) {
-	var token, secret string
-	if err := s.db.QueryRow("SELECT token,secret FROM dingtalk WHERE enabled=1").Scan(&token, &secret); err != nil {
-		return
-	}
+func (s *Store) notifyDing(id, noteToken, title, author string, comments []dingComment, checked time.Time) {
 	link := "https://www.xiaohongshu.com/explore/" + id + "?xsec_token=" + url.QueryEscape(noteToken) + "&xsec_source=app_share"
 	if strings.TrimSpace(title) == "" {
 		title = "无标题笔记 " + id
 	}
-	status := sendDing(s.transport, token, secret, dingMessage(title, comments, checked, link))
-	_, _ = s.db.Exec("UPDATE dingtalk SET status=? WHERE token=? AND secret=?", time.Now().Format("2006-01-02 15:04:05")+" · "+status, token, secret)
+	tmpl, err := s.DingTemplate()
+	var text string
+	if err == nil {
+		text = tmpl.render(title, author, comments, checked, link)
+	}
+	s.deliverDing("新评论", text)
+}
+
+func (s *Store) notifyDingFailure(j job, title, problem, warning string, now, retryAt int64) {
+	kind := "笔记检查失败"
+	if j.priority || j.manual {
+		kind = "笔记重试失败"
+	}
+	note := j.id
+	if name := strings.Join(strings.Fields(title), " "); name != "" {
+		note = name + "（" + j.id + "）"
+	}
+	next := "监控已暂停，请处理后手动恢复"
+	switch {
+	case retryAt > 0:
+		next = time.UnixMilli(retryAt).Format(time.DateTime) + " 起优先重试"
+	case warning != "" && warning != problem:
+		next = warning
+	case j.priority && warning == "":
+		next = "本次优先重试已结束，后续按正常间隔检查"
+	}
+	text := fmt.Sprintf("【%s】\n笔记：%s\n原因：%s\n检查时间：%s\n%s",
+		kind, note, problem, time.UnixMilli(now).Format(time.DateTime), next)
+	s.deliverDing(kind, text)
+}
+
+func (s *Store) deliverDing(kind, text string) {
+	var token, secret string
+	if err := s.db.QueryRow("SELECT token,secret FROM dingtalk WHERE enabled=1").Scan(&token, &secret); err != nil {
+		return
+	}
+	status := "模板读取失败，未发送"
+	if text != "" {
+		status = sendDing(s.transport, token, secret, text)
+	}
+	_, _ = s.db.Exec("UPDATE dingtalk SET status=? WHERE token=? AND secret=?", time.Now().Format(time.DateTime)+" · "+kind+" · "+status, token, secret)
 }
 
 // 禁止重定向，避免转发评论和签名。HTTP 错误中可能包含完整 Webhook。

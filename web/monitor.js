@@ -6,6 +6,8 @@ const monitorPanel = {
     dingWebhook: "",
     dingSecret: "",
     dingEditing: false,
+    dingTemplate: null,
+    dingPreview: "",
     intervalValue: 60,
     intervalUnit: 60,
     monitorError: "",
@@ -66,6 +68,36 @@ const monitorPanel = {
   },
   beforeUnmount() { clearInterval(this.monitorTimer); },
   methods: {
+    editDingTemplate() {
+      if (this.dingTemplate) {
+        this.dingTemplate = null;
+        return;
+      }
+      this.run("读取模板", async () => {
+        const data = await this.api("monitor/dingtalk-template");
+        this.dingTemplate = {...data, draft: {...data.current}};
+        this.dingPreview = "";
+      });
+    },
+    insertDingField(key, field) {
+      const input = this.$refs[key];
+      input.setRangeText("{" + field + "}", input.selectionStart, input.selectionEnd, "end");
+      this.dingTemplate.draft[key] = input.value;
+      this.dingPreview = "";
+      input.focus();
+    },
+    previewDingTemplate() {
+      this.run("生成预览", async () => {
+        this.dingPreview = await this.api("monitor/dingtalk-preview", {template:this.dingTemplate.draft});
+      });
+    },
+    saveDingTemplate() {
+      this.run("正在保存", async () => {
+        await this.api("monitor/dingtalk-template", {template:this.dingTemplate.draft});
+        this.dingTemplate = null;
+        this.flash("模板已保存，下一条通知生效");
+      });
+    },
     clearDingForm() {
       this.dingWebhook = this.dingSecret = "";
       this.dingEditing = false;
@@ -77,7 +109,7 @@ const monitorPanel = {
     },
     toggleDing() {
       const enabled = !this.monitorState.ding_enabled;
-      if (enabled && !confirm("开启后，新评论的昵称、内容、笔记标题和含 xsec_token 的完整分享链接会发送到该钉钉群。确认开启？")) return;
+      if (enabled && !confirm("开启后将向该群推送新评论和笔记检查失败提醒。若新评论模板包含笔记链接，群成员将收到带 xsec_token 的完整分享链接。确认开启？")) return;
       this.monitorUpdate("dingtalk", {enabled}, enabled ? "钉钉通知已开启" : "钉钉通知已关闭");
     },
     async refreshMonitor() {
@@ -159,6 +191,10 @@ const monitorPanel = {
       this.monitorUpdate("remove", {id:n.id}, "已移除", () => {
         if (this.monitorNote === n.id) this.monitorNote = "";
       });
+    },
+    retryTime(at) {
+      if (at <= Date.now()) return "已到重试时间，优先排队中";
+      return new Date(at).toLocaleTimeString("zh-CN", {hour12:false}) + " 起优先重试";
     },
     retryMonitor(n) {
       this.run("正在重新检查这篇笔记", async () => {

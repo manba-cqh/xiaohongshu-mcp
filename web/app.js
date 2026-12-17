@@ -29,6 +29,7 @@ const app = Vue.createApp({
       this.error = "";
       if (previous === "settings") {
         this.clearDingForm();
+        this.dingTemplate = null;
         this.resetInterval(this.monitorState.seconds);
       }
       if (previous === "login") this.loadMonitor();
@@ -36,6 +37,7 @@ const app = Vue.createApp({
     dismiss(event) {
       if (event.key !== "Escape" || this.busy) return;
       if (this.moreOpen) this.moreOpen = false;
+      else if (this.dingTemplate) this.dingTemplate = null;
       else if (this.panel) this.togglePanel("");
     },
     flash(text) {

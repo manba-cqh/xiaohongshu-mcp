@@ -18,14 +18,18 @@ type Fetch func(context.Context, string, string) (*xiaohongshu.FeedDetailRespons
 var ErrLogin = errors.New("请在账号登录中检查登录状态或完成平台验证，再恢复监控")
 var errBrowser = errors.New("浏览器启动或页面导航失败，请检查浏览器和网络连接")
 
+const priorityRetryDelay = time.Minute
+
 // 原始浏览器错误可能带有完整笔记链接，不直接写入记录或返回前端。
 func failureReason(err error) string {
 	var field *json.UnmarshalTypeError
 	switch {
 	case err == nil:
 		return "返回的笔记与监控 ID 不匹配，请更新完整链接"
-	case errors.Is(err, ErrLogin), errors.Is(err, errBrowser):
-		return err.Error()
+	case errors.Is(err, ErrLogin):
+		return ErrLogin.Error()
+	case errors.Is(err, errBrowser):
+		return errBrowser.Error()
 	case errors.Is(err, xhserrors.ErrVerificationRequired):
 		return "小红书要求安全验证，请先在平台完成验证"
 	case errors.Is(err, xhserrors.ErrLoginRequired):
@@ -52,6 +56,7 @@ type job struct {
 	id, token string
 	start     int64
 	manual    bool
+	priority  bool
 }
 
 // 在打开浏览器前记录检查时间，重启或积压时也不集中补跑。
@@ -68,9 +73,12 @@ func (s *Store) reserve(now int64, retryID string) (job, error) {
 		err = tx.QueryRow(`SELECT seq,notes.id,token FROM notes CROSS JOIN settings
  WHERE NOT enabled AND NOT paused AND problem!='' AND notes.id=? AND last_start<=?`, retryID, lastAllowed).Scan(&j.seq, &j.id, &j.token)
 	} else {
-		err = tx.QueryRow(`SELECT seq,notes.id,token FROM notes CROSS JOIN settings
+		// 等待重试时不参与普通轮询，到期后按失败先后优先领取。
+		err = tx.QueryRow(`SELECT seq,notes.id,token,retry_at IS NOT NULL
+ FROM notes LEFT JOIN note_retries ON note_retries.note=notes.id CROSS JOIN settings
  WHERE enabled AND NOT paused AND last_start<=? AND
- (attempted=0 OR attempted+interval_seconds*1000<=?) ORDER BY attempted,seq LIMIT 1`, lastAllowed, now).Scan(&j.seq, &j.id, &j.token)
+ (retry_at<=? OR (retry_at IS NULL AND (attempted=0 OR attempted+interval_seconds*1000<=?)))
+ ORDER BY retry_at IS NOT NULL DESC,retry_at,attempted,seq LIMIT 1`, lastAllowed, now, now).Scan(&j.seq, &j.id, &j.token, &j.priority)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return job{}, nil
@@ -85,6 +93,11 @@ func (s *Store) reserve(now int64, retryID string) (job, error) {
 	if _, err = tx.Exec("UPDATE notes SET attempted=? WHERE seq=?", now, j.seq); err != nil {
 		return j, err
 	}
+	if j.priority || j.manual {
+		if _, err = tx.Exec("DELETE FROM note_retries WHERE note=?", j.id); err != nil {
+			return j, err
+		}
+	}
 	return j, tx.Commit()
 }
 
@@ -95,8 +108,9 @@ func (s *Store) finish(j job, result *xiaohongshu.FeedDetailResponse, fetchErr e
 	}
 	defer tx.Rollback()
 	var baseline int64
+	var title string
 	// 已移除、重新添加或暂停的笔记不接收旧任务的结果。
-	err = tx.QueryRow(`SELECT baseline FROM notes CROSS JOIN settings WHERE seq=? AND token=? AND attempted=? AND (enabled OR ?) AND NOT paused`, j.seq, j.token, j.start, j.manual).Scan(&baseline)
+	err = tx.QueryRow(`SELECT baseline,title FROM notes CROSS JOIN settings WHERE seq=? AND token=? AND attempted=? AND (enabled OR ?) AND NOT paused`, j.seq, j.token, j.start, j.manual).Scan(&baseline, &title)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -119,9 +133,25 @@ func (s *Store) finish(j job, result *xiaohongshu.FeedDetailResponse, fetchErr e
 		if err != nil {
 			return err
 		}
-		return tx.Commit()
+		var enabled bool
+		var warning string
+		if err = tx.QueryRow("SELECT enabled,warning FROM settings").Scan(&enabled, &warning); err != nil {
+			return err
+		}
+		var retryAt int64
+		if enabled && !j.manual && !j.priority {
+			retryAt = now + priorityRetryDelay.Milliseconds()
+			if _, err = tx.Exec("INSERT INTO note_retries(note,retry_at) VALUES(?,?)", j.id, retryAt); err != nil {
+				return err
+			}
+		}
+		if err = tx.Commit(); err != nil {
+			return err
+		}
+		s.notifyDingFailure(j, title, problem, warning, now, retryAt)
+		return nil
 	}
-	var fresh []string
+	var fresh []dingComment
 	for _, c := range result.Comments.List {
 		if c.ID == "" {
 			continue
@@ -147,7 +177,7 @@ func (s *Store) finish(j job, result *xiaohongshu.FeedDetailResponse, fetchErr e
 				return err
 			}
 			if count == 1 {
-				fresh = append(fresh, nickname+"："+c.Content)
+				fresh = append(fresh, dingComment{nickname, c.Content, created})
 			}
 		}
 	}
@@ -169,7 +199,7 @@ func (s *Store) finish(j job, result *xiaohongshu.FeedDetailResponse, fetchErr e
 		return err
 	}
 	if len(fresh) > 0 {
-		s.notifyDing(j.id, j.token, result.Note.Title, fresh, time.UnixMilli(now))
+		s.notifyDing(j.id, j.token, result.Note.Title, author, fresh, time.UnixMilli(now))
 	}
 	return nil
 }

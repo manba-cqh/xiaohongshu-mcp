@@ -171,10 +171,71 @@ func TestPauseAndFailureHandling(t *testing.T) {
 	require.False(t, snapshot(t, s, Filter{}).Enabled)
 	require.NoError(t, s.Configure(1, true))
 	for i := int64(2); i < 5; i++ {
-		now := start + i*60000
-		require.NoError(t, s.finish(claim(t, s, now), nil, errors.New("测试错误"), now+100))
+		now := start + i*60100
+		j := claim(t, s, now)
+		require.NotZero(t, j.seq)
+		require.NoError(t, s.finish(j, nil, errors.New("测试错误"), now+100))
 	}
 	state := snapshot(t, s, Filter{})
 	require.False(t, state.Enabled)
 	require.NotEmpty(t, state.Warning)
+	require.Zero(t, state.Notes[0].RetryAt)
+	require.Zero(t, claim(t, s, start+3600000).seq)
+}
+
+func TestPriorityRetryQueue(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "retries.db")
+	s := testStore(t, path)
+	require.NoError(t, s.Import([]string{link(1), link(2), link(3), link(4), link(5)}))
+	require.NoError(t, s.Configure(60, true))
+	first := claim(t, s, start)
+	require.NoError(t, s.finish(first, nil, context.DeadlineExceeded, start+500))
+	second := claim(t, s, start+10000)
+	require.Equal(t, int64(2), second.seq)
+	require.NoError(t, s.finish(second, nil, context.DeadlineExceeded, start+10500))
+	require.NoError(t, s.Close())
+	s = testStore(t, path)
+	notes := snapshot(t, s, Filter{}).Notes
+	require.Equal(t, start+60500, notes[4].RetryAt)
+	require.Equal(t, start+70500, notes[3].RetryAt)
+
+	// 到期前仍检查普通笔记，到期后也要满足两次启动间隔。
+	third := claim(t, s, start+60499)
+	require.Equal(t, int64(3), third.seq)
+	require.NoError(t, s.finish(third, &xiaohongshu.FeedDetailResponse{Note: xiaohongshu.FeedDetail{NoteID: third.id}}, nil, start+61000))
+	require.Zero(t, claim(t, s, start+70498).seq)
+	retry := claim(t, s, start+71500)
+	require.True(t, retry.priority)
+	require.Equal(t, first.id, retry.id)
+	require.NoError(t, s.finish(retry, nil, context.DeadlineExceeded, start+71600))
+	retry = claim(t, s, start+81500)
+	require.True(t, retry.priority)
+	require.Equal(t, second.id, retry.id)
+	require.NoError(t, s.finish(retry, &xiaohongshu.FeedDetailResponse{Note: xiaohongshu.FeedDetail{NoteID: second.id}}, nil, start+81600))
+	notes = snapshot(t, s, Filter{}).Notes
+	require.NotEmpty(t, notes[4].Problem)
+	require.Empty(t, notes[3].Problem)
+	require.Zero(t, notes[4].RetryAt)
+	require.Zero(t, notes[3].RetryAt)
+	require.Equal(t, int64(4), claim(t, s, start+150000).seq)
+}
+
+func TestRetryRespectsPauseAndRemoval(t *testing.T) {
+	s := testStore(t, ":memory:")
+	require.NoError(t, s.Import([]string{link(1)}))
+	require.NoError(t, s.ConfigureSeconds(10, true))
+	j := claim(t, s, start)
+	require.NoError(t, s.finish(j, nil, context.DeadlineExceeded, start+100))
+	require.Zero(t, claim(t, s, start+60099).seq)
+	require.NoError(t, s.SetPaused(j.id, true))
+	require.Zero(t, claim(t, s, start+60100).seq)
+	require.NoError(t, s.SetPaused(j.id, false))
+	require.NoError(t, s.ConfigureSeconds(10, false))
+	require.Zero(t, claim(t, s, start+70100).seq)
+	require.NoError(t, s.Remove(j.id))
+	require.NoError(t, s.Import([]string{link(1)}))
+	require.NoError(t, s.ConfigureSeconds(10, true))
+	newJob := claim(t, s, start+80000)
+	require.NotZero(t, newJob.seq)
+	require.False(t, newJob.priority)
 }

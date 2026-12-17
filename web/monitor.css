@@ -15,6 +15,14 @@
 .ding-switch::before {content:"";width:20px;height:20px;background:white;border-radius:50%;transition:transform .18s}
 .ding-switch[aria-checked=true] {background:var(--red)}
 .ding-switch[aria-checked=true]::before {transform:translateX(20px)}
+.template-head {border-top:1px solid var(--edge);padding-top:8px;justify-content:space-between}
+.template-editor textarea {width:100%;display:block;margin:8px 0;line-height:1.6}
+.template-editor .row {gap:6px}
+.template-editor button {padding:7px 10px;font-size:13px}
+.template-editor .fields button {padding:4px 9px;border-radius:7px;background:#f7f8fa}
+.template-editor .primary {margin-left:auto}
+.template-preview {padding:14px;background:#f7f8fa;border-radius:10px}
+.template-preview p {margin-top:6px;white-space:pre-wrap;overflow-wrap:anywhere}
 
 .schedule {gap:6px}
 .schedule input {width:108px;padding:7px;margin-left:4px}

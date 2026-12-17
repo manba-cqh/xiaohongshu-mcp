@@ -29,11 +29,17 @@ CREATE TABLE IF NOT EXISTS dingtalk(
  token TEXT NOT NULL DEFAULT '', secret TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT ''
 );
 INSERT OR IGNORE INTO dingtalk(id) VALUES(1);
+CREATE TABLE IF NOT EXISTS ding_template(
+ id INTEGER PRIMARY KEY CHECK(id=1), message TEXT NOT NULL, comment TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS notes(
  seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, token TEXT NOT NULL,
  title TEXT NOT NULL DEFAULT '', author TEXT NOT NULL DEFAULT '', paused INTEGER NOT NULL DEFAULT 0,
  attempted INTEGER NOT NULL DEFAULT 0, baseline INTEGER NOT NULL DEFAULT 0,
  checked INTEGER NOT NULL DEFAULT 0, problem TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS note_retries(
+ note TEXT PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE, retry_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS comments(
  seq INTEGER PRIMARY KEY AUTOINCREMENT, note TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
@@ -174,6 +180,7 @@ type Note struct {
 	Paused  bool   `json:"paused"`
 	Checked int64  `json:"checked"`
 	Problem string `json:"problem"`
+	RetryAt int64  `json:"retry_at"`
 	Unread  int    `json:"unread"`
 }
 
@@ -244,16 +251,16 @@ func (s *Store) Snapshot(f Filter) (State, error) {
 	if err := tx.QueryRow("SELECT enabled,token!='' AND secret!='',status FROM dingtalk").Scan(&st.DingEnabled, &st.DingConfigured, &st.DingStatus); err != nil {
 		return st, err
 	}
-	rows, err := tx.Query(`SELECT id,title,author,paused,checked,problem,
+	rows, err := tx.Query(`SELECT id,title,author,paused,checked,problem,coalesce(retry_at,0),
  (SELECT count(*) FROM comments WHERE note=notes.id AND unread=1)
- FROM notes ORDER BY seq DESC`)
+ FROM notes LEFT JOIN note_retries ON note_retries.note=notes.id ORDER BY seq DESC`)
 	if err != nil {
 		return st, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var n Note
-		if err := rows.Scan(&n.ID, &n.Title, &n.Author, &n.Paused, &n.Checked, &n.Problem, &n.Unread); err != nil {
+		if err := rows.Scan(&n.ID, &n.Title, &n.Author, &n.Paused, &n.Checked, &n.Problem, &n.RetryAt, &n.Unread); err != nil {
 			return st, err
 		}
 		st.Notes = append(st.Notes, n)

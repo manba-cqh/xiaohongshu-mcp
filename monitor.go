@@ -54,17 +54,25 @@ func (s *AppServer) registerMonitor(ui *gin.RouterGroup) {
 		state, err := s.monitor.Snapshot(monitorFilter(c))
 		workbenchResult(c, state, err)
 	})
+	group.GET("/dingtalk-template", func(c *gin.Context) {
+		current, err := s.monitor.DingTemplate()
+		workbenchResult(c, gin.H{
+			"current": current, "defaults": monitor.DefaultDingTemplate(),
+			"message_fields": monitor.MessageFields, "comment_fields": monitor.CommentFields,
+		}, err)
+	})
 	group.POST("/:action", func(c *gin.Context) {
 		var req struct {
-			Webhook string   `json:"webhook"`
-			Secret  string   `json:"secret"`
-			Links   []string `json:"links"`
-			Minutes int      `json:"minutes"`
-			Seconds *int     `json:"seconds"`
-			Enabled bool     `json:"enabled"`
-			Paused  bool     `json:"paused"`
-			ID      string   `json:"id"`
-			Seq     int64    `json:"seq"`
+			Template monitor.DingTemplate `json:"template"`
+			Webhook  string               `json:"webhook"`
+			Secret   string               `json:"secret"`
+			Links    []string             `json:"links"`
+			Minutes  int                  `json:"minutes"`
+			Seconds  *int                 `json:"seconds"`
+			Enabled  bool                 `json:"enabled"`
+			Paused   bool                 `json:"paused"`
+			ID       string               `json:"id"`
+			Seq      int64                `json:"seq"`
 		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
 		if c.ContentType() != "application/json" || c.ShouldBindJSON(&req) != nil {
@@ -75,6 +83,15 @@ func (s *AppServer) registerMonitor(ui *gin.RouterGroup) {
 		switch c.Param("action") {
 		case "dingtalk":
 			err = s.monitor.ConfigureDing(req.Webhook, req.Secret, req.Enabled)
+		case "dingtalk-template":
+			err = s.monitor.SaveDingTemplate(req.Template)
+		case "dingtalk-preview":
+			var preview string
+			preview, err = req.Template.Preview()
+			if err == nil {
+				respondSuccess(c, preview, "示例预览")
+				return
+			}
 		case "retry":
 			err = s.monitor.Retry(c.Request.Context(), req.ID, fetchMonitorNote)
 		case "import":

@@ -17,7 +17,7 @@
         <div class="row wrap">
           <b class="logo"><ico name="feather"></ico></b>
           <h1>小红书评论监控</h1>
-          <button class="account" :aria-expanded="panel==='login'" @click="togglePanel('login')">
+          <button class="account" :disabled="!!busy" :aria-expanded="panel==='login'" @click="togglePanel('login')">
             <ico name="circle-user-round"></ico>{{panel==='login'?'收起账号':login?'已登录':'账号登录'}}
           </button>
         </div>
@@ -83,7 +83,7 @@
                   <ico name="bell"></ico>
                   <div class="spacer">
                     <strong>钉钉通知</strong>
-                    <small>{{monitorState.ding_configured ? (monitorState.ding_enabled ? '已开启 · 仅推送新增一级评论' : '已配置 · 通知关闭') : '未配置 · 默认关闭'}}</small>
+                    <small>{{monitorState.ding_configured ? (monitorState.ding_enabled ? '已开启 · 新评论和检查失败' : '已配置 · 通知关闭') : '未配置 · 默认关闭'}}</small>
                   </div>
                   <button class="plain" @click="dingEditing ? clearDingForm() : dingEditing=true">{{dingEditing?'取消':monitorState.ding_configured?'更换配置':'配置机器人'}}</button>
                   <button type="button" role="switch" class="ding-switch" aria-label="钉钉通知" :aria-checked="!!monitorState.ding_enabled" :disabled="!monitorState.ding_configured || dingEditing" @click="toggleDing"></button>
@@ -95,6 +95,38 @@
                   <div class="row">
                     <small class="spacer">凭据保存在本机数据库，保存后不回显。更换配置会关闭通知，请确认目标群后再开启。</small>
                     <button class="primary">保存配置</button>
+                  </div>
+                </form>
+                <div class="row template-head">
+                  <strong class="spacer">新评论推送模板</strong>
+                  <button class="plain" :aria-expanded="!!dingTemplate" @click="editDingTemplate">{{dingTemplate?'取消编辑':'编辑模板'}}</button>
+                </div>
+                <form v-if="dingTemplate" class="stack template-editor" @submit.prevent="saveDingTemplate" @input="dingPreview=''">
+                  <div>
+                    <label for="ding-message">消息模板</label>
+                    <small>点击变量插入到光标处。每篇笔记每次合并推送一条消息。</small>
+                    <textarea id="ding-message" ref="message" v-model="dingTemplate.draft.message" rows="7" required maxlength="500"></textarea>
+                    <div class="row fields">
+                      <button type="button" v-for="field in dingTemplate.message_fields" :key="field" @click="insertDingField('message',field)">{{field}}</button>
+                    </div>
+                  </div>
+                  <div v-if="dingTemplate.draft.message.includes('{评论列表}')">
+                    <label for="ding-comment">单条评论格式</label>
+                    <small>每条新评论按此格式显示，自动换行分隔。</small>
+                    <textarea id="ding-comment" ref="comment" v-model="dingTemplate.draft.comment" rows="2" required maxlength="120"></textarea>
+                    <div class="row fields">
+                      <button type="button" v-for="field in dingTemplate.comment_fields" :key="field" @click="insertDingField('comment',field)">{{field}}</button>
+                    </div>
+                  </div>
+                  <small v-if="dingTemplate.draft.message.includes('{笔记链接}')">实际推送包含带 xsec_token 的完整分享链接，请确认接收群。</small>
+                  <div v-if="dingPreview" class="template-preview" role="status">
+                    <small>示例预览 · 不会发送到群</small>
+                    <p>{{dingPreview}}</p>
+                  </div>
+                  <div class="row">
+                    <button type="button" class="plain" @click="dingTemplate.draft={...dingTemplate.defaults};dingPreview=''">恢复默认</button>
+                    <button type="button" @click="previewDingTemplate">预览示例</button>
+                    <button class="primary">保存模板</button>
                   </div>
                 </form>
                 <details>
@@ -139,8 +171,9 @@
                       <strong>{{n.title||n.id}}</strong>
                       <small>{{n.author||'待获取作者'}} · {{n.checked?'上次成功 '+messageTime(n.checked,true):'尚未完成首次检查'}}</small>
                       <small class="problem" v-if="n.problem">{{n.problem}}</small>
+                      <small v-if="n.retry_at && monitorState.enabled && !n.paused">{{retryTime(n.retry_at)}}</small>
                     </div>
-                    <span class="watch-status" :class="{live:monitorState.enabled && !n.paused && !n.problem}">{{n.paused?'单篇暂停':!monitorState.enabled?'已暂停':n.problem?'检查失败':n.checked?'监控中':'排队中'}}</span>
+                    <span class="watch-status" :class="{live:monitorState.enabled && !n.paused && !n.problem}">{{n.paused?'单篇暂停':!monitorState.enabled?'已暂停':n.retry_at?'等待重试':n.problem?'检查失败':n.checked?'监控中':'排队中'}}</span>
                     <div class="row">
                       <button @click="showNoteComments(n)">评论 <em v-if="n.unread" class="badge">{{n.unread}}</em></button>
                       <button v-if="n.problem && !monitorState.enabled && !n.paused" @click="retryMonitor(n)">单次重试</button>
