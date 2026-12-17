@@ -16,7 +16,9 @@
 .ding-switch[aria-checked=true] {background:var(--red)}
 .ding-switch[aria-checked=true]::before {transform:translateX(20px)}
 
-.schedule input {width:95px;padding:7px;margin:0 4px}
+.schedule {gap:6px}
+.schedule input {width:108px;padding:7px;margin-left:4px}
+.schedule select {padding:7px}
 .schedule button,.watch-note button {padding:7px 12px}
 .inbox-head {margin:12px 0 14px;border-bottom:1px solid #e3e4e9;scroll-margin-top:8px}
 .message-tabs span {font-size:13px;font-weight:500}

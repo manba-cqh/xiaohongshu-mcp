@@ -62,14 +62,15 @@ func (s *Store) reserve(now int64, retryID string) (job, error) {
 		return j, err
 	}
 	defer tx.Rollback()
+	lastAllowed := now - minIntervalSeconds*1000
 	if retryID != "" {
 		j.manual = true
 		err = tx.QueryRow(`SELECT seq,notes.id,token FROM notes CROSS JOIN settings
- WHERE NOT enabled AND NOT paused AND problem!='' AND notes.id=? AND last_start+60000<=?`, retryID, now).Scan(&j.seq, &j.id, &j.token)
+ WHERE NOT enabled AND NOT paused AND problem!='' AND notes.id=? AND last_start<=?`, retryID, lastAllowed).Scan(&j.seq, &j.id, &j.token)
 	} else {
 		err = tx.QueryRow(`SELECT seq,notes.id,token FROM notes CROSS JOIN settings
- WHERE enabled AND NOT paused AND last_start+60000<=? AND
- (attempted=0 OR attempted+minutes*60000<=?) ORDER BY attempted,seq LIMIT 1`, now, now).Scan(&j.seq, &j.id, &j.token)
+ WHERE enabled AND NOT paused AND last_start<=? AND
+ (attempted=0 OR attempted+interval_seconds*1000<=?) ORDER BY attempted,seq LIMIT 1`, lastAllowed, now).Scan(&j.seq, &j.id, &j.token)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return job{}, nil
@@ -209,7 +210,7 @@ func (s *Store) check(ctx context.Context, fetch Fetch, id string) error {
 	}
 	if j.seq == 0 {
 		if id != "" {
-			return errors.New("仅支持在全局暂停时重试失败的笔记，距上次检查需满 1 分钟")
+			return errors.New("仅支持在全局暂停时重试失败的笔记，距上次检查需满 10 秒")
 		}
 		return nil
 	}
@@ -221,7 +222,7 @@ func (s *Store) check(ctx context.Context, fetch Fetch, id string) error {
 }
 
 func (s *Store) Run(ctx context.Context, fetch Fetch) {
-	ticker := time.NewTicker(5 * time.Second)
+	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
 		select {

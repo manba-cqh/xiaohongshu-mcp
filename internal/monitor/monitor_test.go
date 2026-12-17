@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -71,10 +72,10 @@ func TestQueueSpacingAndRestart(t *testing.T) {
 	require.Error(t, s.Configure(0, true))
 	require.NoError(t, s.Configure(60, true))
 	for i := range 40 {
-		now := start + int64(i)*60000
+		now := start + int64(i)*10000
 		j := claim(t, s, now)
 		require.Equal(t, fmt.Sprintf("%024x", i), j.id)
-		require.Zero(t, claim(t, s, now+59999).seq)
+		require.Zero(t, claim(t, s, now+9999).seq)
 	}
 	require.NoError(t, s.Close())
 	s = testStore(t, path)
@@ -82,6 +83,45 @@ func TestQueueSpacingAndRestart(t *testing.T) {
 	require.Equal(t, int64(1), claim(t, s, start+60*60000).seq)
 	require.NoError(t, s.Configure(10, true))
 	require.Equal(t, int64(2), claim(t, s, start+61*60000).seq)
+}
+
+func TestSecondsAndLegacyInterval(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	db, err := sql.Open("sqlite", path)
+	require.NoError(t, err)
+	_, err = db.Exec(`CREATE TABLE settings(id INTEGER PRIMARY KEY, enabled INTEGER, minutes INTEGER,
+ last_start INTEGER, warning TEXT, failures INTEGER);
+ INSERT INTO settings VALUES(1,1,7,0,'',0)`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	s := testStore(t, path)
+	state := snapshot(t, s, Filter{})
+	require.Equal(t, 420, state.Seconds)
+	require.True(t, state.Enabled)
+	require.Error(t, s.ConfigureSeconds(9, true))
+	require.Error(t, s.ConfigureSeconds(31536001, true))
+	require.NoError(t, s.ConfigureSeconds(10, true))
+	require.NoError(t, s.Import([]string{link(1)}))
+	j := claim(t, s, start)
+	require.NotZero(t, j.seq)
+	require.NoError(t, s.Close())
+
+	s = testStore(t, path)
+	require.Equal(t, 10, snapshot(t, s, Filter{}).Seconds)
+	require.Zero(t, claim(t, s, start+9999).seq)
+	require.Equal(t, j.seq, claim(t, s, start+10000).seq)
+	require.NoError(t, s.ConfigureSeconds(73, true))
+	require.Zero(t, claim(t, s, start+82999).seq)
+	j = claim(t, s, start+83000)
+	require.NotZero(t, j.seq)
+	require.NoError(t, s.finish(j, nil, ErrLogin, j.start+1))
+	retry, err := s.reserve(j.start+9999, j.id)
+	require.NoError(t, err)
+	require.Zero(t, retry.seq)
+	retry, err = s.reserve(j.start+10000, j.id)
+	require.NoError(t, err)
+	require.Equal(t, j.seq, retry.seq)
 }
 
 func TestBaselineAndReadState(t *testing.T) {

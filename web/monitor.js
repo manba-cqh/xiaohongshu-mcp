@@ -6,7 +6,8 @@ const monitorPanel = {
     dingWebhook: "",
     dingSecret: "",
     dingEditing: false,
-    monitorMinutes: 60,
+    intervalValue: 60,
+    intervalUnit: 60,
     monitorError: "",
     monitorVersion: 0,
     monitorRefreshing: false,
@@ -19,6 +20,18 @@ const monitorPanel = {
     noteQuery: "",
   }),
   computed: {
+    intervalSeconds() {
+      return this.intervalValue * this.intervalUnit;
+    },
+    validInterval() {
+      return Number.isInteger(this.intervalValue) && this.intervalSeconds >= 10 && this.intervalSeconds <= 31536000;
+    },
+    roundEstimate() {
+      const seconds = Math.max(this.activeNotes * 10, this.intervalSeconds);
+      const minutes = Math.floor(seconds / 60);
+      const remainder = seconds % 60;
+      return (minutes ? minutes + " 分钟" : "") + (remainder ? " " + remainder + " 秒" : "");
+    },
     monitoredNotes() {
       return Object.fromEntries((this.monitorState?.notes || []).map(n => [n.id, n]));
     },
@@ -100,8 +113,7 @@ const monitorPanel = {
           this.monitorOffset = 0;
           return this.loadMonitor();
         }
-        if (!this.monitorState || this.monitorState.minutes !== data.minutes)
-          this.monitorMinutes = data.minutes;
+        if (this.monitorState?.seconds !== data.seconds) this.resetInterval(data.seconds);
         if (!this.monitorState && !data.notes.length && !this.panel) this.panel = "import";
         this.monitorState = data;
         this.monitorUpdated = new Date().toLocaleTimeString("zh-CN", {hour12:false});
@@ -129,14 +141,18 @@ const monitorPanel = {
       });
     },
     toggleMonitor() {
-      const {minutes, enabled} = this.monitorState;
-      this.monitorUpdate("settings", {minutes, enabled:!enabled}, enabled ? "监控已暂停" : "监控已启动");
+      const {seconds, enabled} = this.monitorState;
+      this.monitorUpdate("settings", {seconds, enabled:!enabled}, enabled ? "监控已暂停" : "监控已启动");
+    },
+    resetInterval(seconds) {
+      this.intervalUnit = seconds % 60 === 0 ? 60 : 1;
+      this.intervalValue = seconds / this.intervalUnit;
     },
     configureMonitor() {
-      const minutes = this.monitorMinutes;
-      if (!Number.isInteger(minutes) || minutes < 1 || minutes > 525600)
-        return this.error = "请输入 1 至 525600 之间的整数分钟数";
-      this.monitorUpdate("settings", {minutes, enabled:this.monitorState.enabled}, "监控设置已保存");
+      const seconds = this.intervalSeconds;
+      if (!this.validInterval)
+        return this.error = "请输入整数，间隔最短 10 秒，最长 365 天";
+      this.monitorUpdate("settings", {seconds, enabled:this.monitorState.enabled}, "监控设置已保存");
     },
     removeMonitor(n) {
       if (!confirm("移除「" + (n.title || n.id) + "」并删除这篇笔记在本机保存的评论？")) return;

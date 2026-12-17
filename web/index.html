@@ -71,10 +71,14 @@
                   <button class="plain" @click="togglePanel('settings')" aria-label="关闭设置"><ico name="x"></ico></button>
                 </div>
                 <form class="row schedule" @submit.prevent="configureMonitor">
-                  <label>每篇 <input type="number" min="1" max="525600" step="1" required v-model.number="monitorMinutes"> 分钟</label>
-                  <button :disabled="monitorMinutes===monitorState.minutes">保存间隔</button>
+                  <label>每篇 <input type="number" :min="intervalUnit===1?10:1" :max="31536000/intervalUnit" step="1" required v-model.number="intervalValue"></label>
+                  <select v-model.number="intervalUnit" aria-label="间隔单位">
+                    <option :value="1">秒</option>
+                    <option :value="60">分钟</option>
+                  </select>
+                  <button :disabled="intervalSeconds===monitorState.seconds">保存间隔</button>
                 </form>
-                <small>每分钟最多检查一篇。{{activeNotes}} 篇参与监控，每轮至少约 {{Math.max(activeNotes,monitorState.minutes)}} 分钟。</small>
+                <small>逐篇检查，最短间隔 10 秒。<template v-if="activeNotes && validInterval">{{activeNotes}} 篇每轮至少约 {{roundEstimate}}。</template></small>
                 <div class="row ding-panel">
                   <ico name="bell"></ico>
                   <div class="spacer">

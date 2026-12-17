@@ -19,7 +19,8 @@ PRAGMA foreign_keys=ON;
 PRAGMA busy_timeout=5000;
 CREATE TABLE IF NOT EXISTS settings(
  id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL DEFAULT 0,
- minutes INTEGER NOT NULL DEFAULT 60, last_start INTEGER NOT NULL DEFAULT 0,
+ minutes INTEGER NOT NULL DEFAULT 60, interval_seconds INTEGER NOT NULL DEFAULT 3600,
+ last_start INTEGER NOT NULL DEFAULT 0,
  warning TEXT NOT NULL DEFAULT '', failures INTEGER NOT NULL DEFAULT 0
 );
 INSERT OR IGNORE INTO settings(id) VALUES(1);
@@ -58,7 +59,29 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if err = migrateInterval(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return &Store{db: db}, nil
+}
+
+// 旧库以分钟保存间隔，列和数值一起迁移，避免中断后误用默认值。
+func migrateInterval(db *sql.DB) error {
+	var exists bool
+	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('settings') WHERE name='interval_seconds')").Scan(&exists); err != nil || exists {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec(`ALTER TABLE settings ADD COLUMN interval_seconds INTEGER NOT NULL DEFAULT 3600;
+ UPDATE settings SET interval_seconds=minutes*60`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -105,11 +128,24 @@ func (s *Store) Import(links []string) error {
 	return tx.Commit()
 }
 
+const (
+	minIntervalSeconds = 10
+	maxIntervalSeconds = 365 * 24 * 60 * 60
+)
+
 func (s *Store) Configure(minutes int, enabled bool) error {
-	if minutes < 1 || minutes > 525600 {
+	if minutes < 1 || minutes > maxIntervalSeconds/60 {
 		return errors.New("检查间隔需为 1 至 525600 分钟")
 	}
-	_, err := s.db.Exec("UPDATE settings SET minutes=?,enabled=?,warning='',failures=0", minutes, enabled)
+	return s.ConfigureSeconds(minutes*60, enabled)
+}
+
+func (s *Store) ConfigureSeconds(seconds int, enabled bool) error {
+	if seconds < minIntervalSeconds || seconds > maxIntervalSeconds {
+		return errors.New("检查间隔需为 10 秒至 365 天")
+	}
+	// 旧版程序只读取分钟，向上取整以免降级后检查过快。
+	_, err := s.db.Exec("UPDATE settings SET interval_seconds=?,minutes=?,enabled=?,warning='',failures=0", seconds, (seconds+59)/60, enabled)
 	return err
 }
 
@@ -156,6 +192,7 @@ type State struct {
 	DingStatus     string    `json:"ding_status"`
 	Enabled        bool      `json:"enabled"`
 	Minutes        int       `json:"minutes"`
+	Seconds        int       `json:"seconds"`
 	Warning        string    `json:"warning"`
 	Notes          []Note    `json:"notes"`
 	Comments       []Comment `json:"comments"`
@@ -201,7 +238,7 @@ func (s *Store) Snapshot(f Filter) (State, error) {
 		return st, err
 	}
 	defer tx.Rollback()
-	if err := tx.QueryRow("SELECT enabled,minutes,warning FROM settings").Scan(&st.Enabled, &st.Minutes, &st.Warning); err != nil {
+	if err := tx.QueryRow("SELECT enabled,minutes,interval_seconds,warning FROM settings").Scan(&st.Enabled, &st.Minutes, &st.Seconds, &st.Warning); err != nil {
 		return st, err
 	}
 	if err := tx.QueryRow("SELECT enabled,token!='' AND secret!='',status FROM dingtalk").Scan(&st.DingEnabled, &st.DingConfigured, &st.DingStatus); err != nil {

@@ -29,7 +29,7 @@ const app = Vue.createApp({
       this.error = "";
       if (previous === "settings") {
         this.clearDingForm();
-        this.monitorMinutes = this.monitorState.minutes;
+        this.resetInterval(this.monitorState.seconds);
       }
       if (previous === "login") this.loadMonitor();
     },

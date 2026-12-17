@@ -4,10 +4,41 @@ import (
 	"bytes"
 	"mime/multipart"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/xpzouying/xiaohongshu-mcp/internal/monitor"
 )
+
+func TestMonitorIntervalSettings(t *testing.T) {
+	s := NewAppServer(NewXiaohongshuService(), "")
+	store, err := monitor.Open(":memory:")
+	require.NoError(t, err)
+	defer store.Close()
+	s.monitor = store
+	router := setupRoutes(s)
+	for _, tc := range []struct {
+		body            string
+		status, seconds int
+	}{
+		{`{"minutes":7}`, 200, 420},
+		{`{"seconds":9}`, 400, 420},
+		{`{"seconds":0,"minutes":1}`, 400, 420},
+		{`{"seconds":10}`, 200, 10},
+		{`{"seconds":10,"enabled":true}`, 200, 10},
+	} {
+		req := httptest.NewRequest("POST", "http://localhost/api/v1/monitor/settings", strings.NewReader(tc.body))
+		req.RemoteAddr = "127.0.0.1:123"
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		require.Equal(t, tc.status, w.Code, tc.body)
+		state, err := store.Snapshot(monitor.Filter{})
+		require.NoError(t, err)
+		require.Equal(t, tc.seconds, state.Seconds)
+	}
+}
 
 func TestWorkbenchRoutes(t *testing.T) {
 	router := setupRoutes(NewAppServer(NewXiaohongshuService(), "secret"))

@@ -60,6 +60,7 @@ func (s *AppServer) registerMonitor(ui *gin.RouterGroup) {
 			Secret  string   `json:"secret"`
 			Links   []string `json:"links"`
 			Minutes int      `json:"minutes"`
+			Seconds *int     `json:"seconds"`
 			Enabled bool     `json:"enabled"`
 			Paused  bool     `json:"paused"`
 			ID      string   `json:"id"`
@@ -79,7 +80,11 @@ func (s *AppServer) registerMonitor(ui *gin.RouterGroup) {
 		case "import":
 			err = s.monitor.Import(req.Links)
 		case "settings":
-			err = s.monitor.Configure(req.Minutes, req.Enabled)
+			if req.Seconds != nil {
+				err = s.monitor.ConfigureSeconds(*req.Seconds, req.Enabled)
+			} else {
+				err = s.monitor.Configure(req.Minutes, req.Enabled)
+			}
 		case "pause":
 			err = s.monitor.SetPaused(req.ID, req.Paused)
 		case "remove":
