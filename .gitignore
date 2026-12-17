@@ -46,6 +46,7 @@ test_*.sh
 
 # Cookies files (contain sensitive login information)
 cookies.json
+monitor-data/
 docker/data/
 docker/images/
 docker/docker-compose.override.yml

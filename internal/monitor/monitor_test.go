@@ -1,0 +1,140 @@
+package monitor
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"github.com/xpzouying/xiaohongshu-mcp/xiaohongshu"
+)
+
+const start int64 = 1800000000000
+
+func link(i int) string {
+	return fmt.Sprintf("https://www.xiaohongshu.com/explore/%024x?xsec_token=test_-%d%%3D", i, i)
+}
+func testStore(t *testing.T, path string) *Store {
+	t.Helper()
+	s, err := Open(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+func claim(t *testing.T, s *Store, now int64) job {
+	t.Helper()
+	j, err := s.reserve(now, "")
+	require.NoError(t, err)
+	return j
+}
+
+func TestRetryPausedFailureOnce(t *testing.T) {
+	s := testStore(t, ":memory:")
+	require.NoError(t, s.Import([]string{link(1)}))
+	require.NoError(t, s.Configure(1, true))
+	j := claim(t, s, 100000)
+	require.NoError(t, s.finish(j, nil, ErrLogin, 101000))
+	calls := 0
+	fetch := func(ctx context.Context, id, token string) (*xiaohongshu.FeedDetailResponse, error) {
+		calls++
+		return &xiaohongshu.FeedDetailResponse{Note: xiaohongshu.FeedDetail{NoteID: id}, Comments: xiaohongshu.CommentList{List: []xiaohongshu.Comment{{ID: "first", Content: "历史评论"}}}}, nil
+	}
+	require.Error(t, s.Retry(context.Background(), "", fetch))
+	require.NoError(t, s.Retry(context.Background(), j.id, fetch))
+	state := snapshot(t, s, Filter{})
+	require.False(t, state.Enabled)
+	require.Equal(t, 1, state.Total)
+	require.Zero(t, state.Unread)
+	require.Empty(t, state.Warning)
+	require.Empty(t, state.Notes[0].Problem)
+	require.Error(t, s.Retry(context.Background(), j.id, fetch))
+	require.Equal(t, 1, calls)
+}
+func snapshot(t *testing.T, s *Store, f Filter) State {
+	t.Helper()
+	state, err := s.Snapshot(f)
+	require.NoError(t, err)
+	return state
+}
+
+func TestQueueSpacingAndRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.db")
+	s := testStore(t, path)
+	links := []string{}
+	for i := range 40 {
+		links = append(links, link(i))
+	}
+	require.NoError(t, s.Import(links))
+	require.Zero(t, claim(t, s, start).seq)
+	require.Error(t, s.Configure(0, true))
+	require.NoError(t, s.Configure(60, true))
+	for i := range 40 {
+		now := start + int64(i)*60000
+		j := claim(t, s, now)
+		require.Equal(t, fmt.Sprintf("%024x", i), j.id)
+		require.Zero(t, claim(t, s, now+59999).seq)
+	}
+	require.NoError(t, s.Close())
+	s = testStore(t, path)
+	require.Zero(t, claim(t, s, start+59*60000).seq)
+	require.Equal(t, int64(1), claim(t, s, start+60*60000).seq)
+	require.NoError(t, s.Configure(10, true))
+	require.Equal(t, int64(2), claim(t, s, start+61*60000).seq)
+}
+
+func TestBaselineAndReadState(t *testing.T) {
+	s := testStore(t, ":memory:")
+	require.Error(t, s.Import([]string{link(1), "https://example.org/explore/2"}))
+	require.Empty(t, snapshot(t, s, Filter{}).Notes)
+	require.NoError(t, s.Import([]string{link(1), link(1)}))
+	require.NoError(t, s.Configure(1, true))
+	j := claim(t, s, start)
+	require.Equal(t, "test_-1=", j.token)
+	detail := &xiaohongshu.FeedDetailResponse{Note: xiaohongshu.FeedDetail{NoteID: j.id, Title: "示例"}}
+	detail.Comments.List = []xiaohongshu.Comment{{ID: "old", Content: "旧评论", CreateTime: start - 500, SubComments: []xiaohongshu.Comment{{ID: "reply"}}}}
+	require.NoError(t, s.finish(j, detail, nil, start+100))
+	state := snapshot(t, s, Filter{})
+	require.Equal(t, 1, state.Total)
+	require.Zero(t, state.Unread)
+	detail.Comments.List = append(detail.Comments.List, xiaohongshu.Comment{ID: "new", Content: "新评论", CreateTime: start/1000 + 2}, xiaohongshu.Comment{ID: "later", Content: "历史", CreateTime: start - 200})
+	require.NoError(t, s.finish(claim(t, s, start+60000), detail, nil, start+61000))
+	state = snapshot(t, s, Filter{Note: j.id, Keyword: "新", Unread: true})
+	require.Equal(t, 1, state.Total)
+	require.Equal(t, start+2000, state.Comments[0].Created)
+	detail.Comments.List = append(detail.Comments.List, xiaohongshu.Comment{ID: "second", Content: "更新", CreateTime: start + 100000})
+	require.NoError(t, s.finish(claim(t, s, start+120000), detail, nil, start+121000))
+	require.NoError(t, s.MarkMatchingRead(Filter{Keyword: "新"}, state.Through))
+	state = snapshot(t, s, Filter{})
+	require.Equal(t, 4, state.Total)
+	require.Equal(t, 1, state.Unread)
+	require.Equal(t, "更新", state.Comments[0].Body)
+	require.NoError(t, s.MarkRead(state.Comments[0].Seq))
+	require.NoError(t, s.finish(claim(t, s, start+180000), detail, nil, start+181000))
+	require.Zero(t, snapshot(t, s, Filter{}).Unread)
+	require.NoError(t, s.Remove(j.id))
+	require.Zero(t, snapshot(t, s, Filter{}).Total)
+}
+
+func TestPauseAndFailureHandling(t *testing.T) {
+	s := testStore(t, ":memory:")
+	require.NoError(t, s.Import([]string{link(1)}))
+	require.NoError(t, s.Configure(1, true))
+	j := claim(t, s, start)
+	require.NoError(t, s.SetPaused(j.id, true))
+	require.NoError(t, s.finish(j, nil, ErrLogin, start+500))
+	require.True(t, snapshot(t, s, Filter{}).Enabled)
+	require.Zero(t, claim(t, s, start+60000).seq)
+	require.NoError(t, s.SetPaused(j.id, false))
+	require.NoError(t, s.finish(claim(t, s, start+60000), nil, ErrLogin, start+61000))
+	require.False(t, snapshot(t, s, Filter{}).Enabled)
+	require.NoError(t, s.Configure(1, true))
+	for i := int64(2); i < 5; i++ {
+		now := start + i*60000
+		require.NoError(t, s.finish(claim(t, s, now), nil, errors.New("测试错误"), now+100))
+	}
+	state := snapshot(t, s, Filter{})
+	require.False(t, state.Enabled)
+	require.NotEmpty(t, state.Warning)
+}

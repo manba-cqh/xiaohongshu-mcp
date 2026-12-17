@@ -198,3 +198,25 @@ func TestRawNotification_From(t *testing.T) {
 	assert.Equal(t, "u9", payload.MessageList[0].from().UserID)
 	assert.Equal(t, "丁", payload.MessageList[1].from().Nickname)
 }
+
+func TestNotificationListHasMore(t *testing.T) {
+	visible := comment("1", "甲", "内容", statusNormal)
+	hidden := comment("2", "乙", "已删除", "deleted")
+	for _, tc := range []struct {
+		name         string
+		extra        rawNotification
+		remote, want bool
+	}{
+		{"已到底", hidden, false, false},
+		{"本页仍有可见消息", comment("3", "丙", "内容", statusNormal), false, true},
+		{"平台还有下一页", hidden, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := notificationPayload{MessageList: []rawNotification{hidden, visible, tc.extra}, HasMore: tc.remote}
+			list := payload.list(TabMentions, 1)
+			require.Len(t, list.Items, 1)
+			assert.Equal(t, visible.ID, list.Items[0].ID)
+			assert.Equal(t, tc.want, list.HasMore)
+		})
+	}
+}

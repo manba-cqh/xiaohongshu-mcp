@@ -79,7 +79,9 @@ type NotificationItem struct {
 
 // NotificationList 一个分区的通知列表。
 type NotificationList struct {
-	Tab NotificationTab `json:"tab"`
+	Tab     NotificationTab    `json:"tab"`
+	HasMore bool               `json:"has_more"`
+	Counts  *NotificationCount `json:"counts,omitempty"`
 	// Filtered 是被过滤掉的条目数：评论已删除、或笔记/评论处于非正常状态。
 	// 单独计数是为了让调用方知道「列表比实际条目少」，而不是以为一条不少。
 	Filtered int                `json:"filtered"`
@@ -106,6 +108,10 @@ func (n *NotificationAction) UnreadCount(ctx context.Context) (*NotificationCoun
 		logrus.Warnf("explore 页未稳定，继续读取未读数: %v", err)
 	}
 
+	return readNotificationCount(page)
+}
+
+func readNotificationCount(page *rod.Page) (*NotificationCount, error) {
 	res, err := page.Eval(`() => {
 		const s = window.__INITIAL_STATE__;
 		const c = s && s.notification && s.notification.notificationCount;
@@ -164,8 +170,22 @@ func (n *NotificationAction) List(ctx context.Context, tab NotificationTab, limi
 		return nil, err
 	}
 
-	items, filtered := convertNotifications(payload.MessageList, limit)
-	return &NotificationList{Tab: tab, Filtered: filtered, Items: items}, nil
+	list := payload.list(tab, limit)
+	// 复用通知页，未读数不可用时仍返回列表。
+	list.Counts, _ = readNotificationCount(page)
+	return list, nil
+}
+
+func (p *notificationPayload) list(tab NotificationTab, limit int) *NotificationList {
+	items, filtered := convertNotifications(p.MessageList, limit)
+	more := p.HasMore
+	for _, r := range p.MessageList[len(items)+filtered:] {
+		if r.visible() {
+			more = true
+			break
+		}
+	}
+	return &NotificationList{Tab: tab, Filtered: filtered, Items: items, HasMore: more}
 }
 
 // switchTab 切到目标分区。「评论和@」是默认分区，无需点击。
@@ -205,7 +225,13 @@ func (n *NotificationAction) loadUntil(ctx context.Context, page *rod.Page, tab 
 			return err
 		}
 		loaded := len(payload.MessageList)
-		if loaded >= limit || !payload.HasMore {
+		visible := 0
+		for _, r := range payload.MessageList {
+			if r.visible() {
+				visible++
+			}
+		}
+		if visible >= limit || !payload.HasMore {
 			return nil
 		}
 

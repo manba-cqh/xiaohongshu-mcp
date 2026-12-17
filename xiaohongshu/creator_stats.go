@@ -2,7 +2,7 @@ package xiaohongshu
 
 import (
 	"context"
-	"encoding/base64"
+
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -292,7 +292,8 @@ func captureAPIs(ctx context.Context, page *rod.Page, pageURL string, paths ...s
 	if err := (proto.NetworkEnable{}).Call(pg); err != nil {
 		return nil, fmt.Errorf("开启网络监听失败: %w", err)
 	}
-	got, stop := watchCreatorStatsResponses(pg, append([]string{apiStatsPermission}, paths...))
+	requested := append([]string{apiStatsPermission}, paths...)
+	got, stop := watchPageResponses(pg, func(raw string) string { return matchCreatorAPI(raw, requested) })
 	defer stop()
 
 	if err := pg.Navigate(pageURL); err != nil {
@@ -368,72 +369,6 @@ func captureAPIs(ctx context.Context, page *rod.Page, pageURL string, paths ...s
 		return nil, err
 	}
 	return bodies, nil
-}
-
-type creatorStatsResponse struct {
-	path string
-	body []byte
-	err  error
-}
-
-// watchCreatorStatsResponses 跟踪页面发出的统计请求，包括尚未收到响应就失败的请求。
-func watchCreatorStatsResponses(page *rod.Page, paths []string) (<-chan creatorStatsResponse, func()) {
-	p, cancel := page.WithCancel()
-	responses := make(chan creatorStatsResponse, 32)
-	requests := make(map[proto.NetworkRequestID]string)
-	send := func(response creatorStatsResponse) {
-		select {
-		case responses <- response:
-		case <-p.GetContext().Done():
-		}
-	}
-
-	wait := p.EachEvent(func(e *proto.NetworkRequestWillBeSent) {
-		// 重定向会复用请求 ID，按新地址重新匹配。
-		path := matchCreatorAPI(e.Request.URL, paths)
-		if path == "" || e.Request.Method == "OPTIONS" {
-			delete(requests, e.RequestID)
-			return
-		}
-		requests[e.RequestID] = path
-	}, func(e *proto.NetworkResponseReceived) {
-		if path := requests[e.RequestID]; path != "" && e.Response.Status != 200 {
-			delete(requests, e.RequestID)
-			send(creatorStatsResponse{path: path, err: fmt.Errorf("HTTP %d", e.Response.Status)})
-		}
-	}, func(e *proto.NetworkLoadingFinished) {
-		if path := requests[e.RequestID]; path != "" {
-			delete(requests, e.RequestID)
-			body, err := readCreatorStatsResponse(p, e.RequestID)
-			send(creatorStatsResponse{path: path, body: body, err: err})
-		}
-	}, func(e *proto.NetworkLoadingFailed) {
-		if path := requests[e.RequestID]; path != "" {
-			delete(requests, e.RequestID)
-			send(creatorStatsResponse{path: path, err: fmt.Errorf("统计请求未完成: %s", e.ErrorText)})
-		}
-	})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		wait()
-	}()
-	return responses, func() { cancel(); <-done }
-}
-
-func readCreatorStatsResponse(page *rod.Page, requestID proto.NetworkRequestID) ([]byte, error) {
-	response, err := (proto.NetworkGetResponseBody{RequestID: requestID}).Call(page)
-	if err != nil {
-		return nil, fmt.Errorf("读取统计响应失败: %w", err)
-	}
-	if !response.Base64Encoded {
-		return []byte(response.Body), nil
-	}
-	body, err := base64.StdEncoding.DecodeString(response.Body)
-	if err != nil {
-		return nil, fmt.Errorf("解码统计响应失败: %w", err)
-	}
-	return body, nil
 }
 
 func creatorStatsPermissionResponse(body []byte) error {

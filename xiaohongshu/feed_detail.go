@@ -101,7 +101,7 @@ func (f *FeedDetailAction) GetFeedDetailWithConfig(ctx context.Context, feedID, 
 	page := f.page.Context(ctx).Timeout(10 * time.Minute)
 	url := makeFeedDetailURL(feedID, xsecToken)
 
-	logrus.Infof("打开 feed 详情页: %s", url)
+	logrus.Infof("打开笔记详情页: %s", feedID)
 	logrus.Infof("配置: 点击更多=%v, 回复阈值=%d, 最大评论数=%d, 滚动速度=%s",
 		config.ClickMoreReplies, config.MaxRepliesThreshold, config.MaxCommentItems, config.ScrollSpeed)
 
@@ -125,6 +125,9 @@ func (f *FeedDetailAction) GetFeedDetailWithConfig(ctx context.Context, feedID, 
 	}
 	humanize.Delay(ctx, humanize.AfterNavigate)
 
+	if blocked := CheckPageBlocked(page); blocked != nil {
+		return nil, blocked
+	}
 	if err := checkPageAccessible(page); err != nil {
 		return nil, err
 	}
@@ -141,6 +144,73 @@ func (f *FeedDetailAction) GetFeedDetailWithConfig(ctx context.Context, feedID, 
 	}
 
 	return f.extractFeedDetail(page, feedID)
+}
+
+// 只读取首批一级评论。评论区延迟加载时不能把空列表当作成功的基线。
+func (f *FeedDetailAction) readCommentSnapshot(ctx context.Context, feedID, token string) (*FeedDetailResponse, error) {
+	page := f.page.Context(ctx)
+	if err := (proto.NetworkEnable{}).Call(page); err != nil {
+		return nil, err
+	}
+	responses, stop := watchPageResponses(page, func(raw string) string { return matchFirstComments(raw, feedID) })
+	defer stop()
+	detail, err := f.GetFeedDetailWithConfig(ctx, feedID, token, false, DefaultCommentLoadConfig())
+	// 详情容器出现时，笔记数据仍可能在加载。只在同一页面等待，不重新导航。
+	if err != nil && (strings.Contains(err.Error(), "无法获取初始状态数据") || strings.Contains(err.Error(), "not found in noteDetailMap")) {
+		if _, waitErr := page.Timeout(10 * time.Second).Element(".parent-comment, .no-comments-text, .comments-container"); waitErr == nil {
+			detail, err = f.extractFeedDetail(page, feedID)
+		}
+	}
+	if err != nil || len(detail.Comments.List) > 0 || detail.Note.InteractInfo.CommentCount == "0" {
+		return detail, err
+	}
+	if el, err := page.Timeout(2 * time.Second).Element(".comments-container"); err == nil {
+		_ = el.ScrollIntoView()
+	}
+	_, waitErr := page.Timeout(15 * time.Second).Element(".parent-comment, .no-comments-text")
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	detail, err = f.extractFeedDetail(page, feedID)
+	if err == nil && len(detail.Comments.List) == 0 && detail.Note.InteractInfo.CommentCount != "0" {
+		// 同一页面可能已渲染评论，但初始状态里仍是空列表。只使用该笔记的首屏响应。
+		timer := time.NewTimer(2 * time.Second)
+		defer timer.Stop()
+		var responseErr error
+	waitResponse:
+		for {
+			select {
+			case r := <-responses:
+				if r.err != nil {
+					responseErr = r.err
+					continue
+				}
+				comments, parseErr := firstComments(r.body, feedID)
+				if parseErr != nil {
+					responseErr = parseErr
+					continue
+				}
+				if len(comments) > 0 {
+					detail.Comments.List = comments
+					return detail, nil
+				}
+			case <-timer.C:
+				break waitResponse
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		if responseErr != nil {
+			return nil, fmt.Errorf("首屏评论请求失败: %w", responseErr)
+		}
+		if waitErr != nil {
+			return nil, fmt.Errorf("评论区未就绪: %w", waitErr)
+		}
+		if getTotalCommentCount(page) > 0 {
+			return nil, fmt.Errorf("未能读取已有评论")
+		}
+	}
+	return detail, err
 }
 
 // ========== 评论加载器 ==========

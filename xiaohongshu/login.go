@@ -22,18 +22,21 @@ func (a *LoginAction) CheckLoginStatus(ctx context.Context) (bool, error) {
 	pp := a.page.Context(ctx).Timeout(30 * time.Second)
 	pp.MustNavigate("https://www.xiaohongshu.com/explore").MustWaitLoad()
 
-	time.Sleep(1 * time.Second)
+	return waitLoginState(pp)
+}
 
-	exists, _, err := pp.Has(`.main-container .user .link-wrapper .channel`)
-	if err != nil {
-		return false, errors.Wrap(err, "check login status failed")
-	}
-
-	if !exists {
-		return false, errors.Wrap(err, "login status element not found")
-	}
-
-	return true, nil
+// 导航完成时账号信息可能还未渲染，只有出现扫码入口才能判定未登录。
+func waitLoginState(page *rod.Page) (bool, error) {
+	loggedIn := false
+	_, err := page.Race().
+		Element(".main-container .user .link-wrapper .channel").
+		Handle(func(*rod.Element) error {
+			loggedIn = true
+			return nil
+		}).
+		Element(".login-container .qrcode-img").
+		Do()
+	return loggedIn, errors.Wrap(err, "页面未能确认登录状态")
 }
 
 // CurrentUser 当前登录用户的基础信息。
@@ -93,10 +96,9 @@ func (a *LoginAction) FetchQrcodeImage(ctx context.Context) (string, bool, error
 	// 导航到小红书首页，这会触发二维码弹窗
 	pp.MustNavigate("https://www.xiaohongshu.com/explore").MustWaitLoad()
 
-	time.Sleep(2 * time.Second)
-
-	if exists, _, _ := pp.Has(".main-container .user .link-wrapper .channel"); exists {
-		return "", true, nil
+	loggedIn, err := waitLoginState(pp)
+	if err != nil || loggedIn {
+		return "", loggedIn, err
 	}
 
 	src, err := pp.MustElement(".login-container .qrcode-img").Attribute("src")

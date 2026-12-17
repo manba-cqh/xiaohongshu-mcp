@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -11,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/sirupsen/logrus"
+	"github.com/xpzouying/xiaohongshu-mcp/internal/monitor"
 )
 
 // AppServer 应用服务器结构体，封装所有服务和处理器
@@ -20,6 +22,7 @@ type AppServer struct {
 	router             *gin.Engine
 	httpServer         *http.Server
 	authToken          string
+	monitor            *monitor.Store
 }
 
 // NewAppServer 创建新的应用服务器实例
@@ -37,6 +40,23 @@ func NewAppServer(xiaohongshuService *XiaohongshuService, authToken string) *App
 
 // Start 启动服务器
 func (s *AppServer) Start(port string) error {
+	// 先占用端口，避免重复启动的实例也调度监控任务。
+	listener, err := net.Listen("tcp", port)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	if err = os.MkdirAll("monitor-data", 0700); err == nil {
+		s.monitor, err = monitor.Open("monitor-data/comments.sqlite")
+	}
+	if err != nil {
+		logrus.Warnf("本地评论监控不可用: %v", err)
+	} else {
+		defer s.monitor.Close()
+		workerCtx, stop := context.WithCancel(context.Background())
+		defer stop()
+		go s.monitor.Run(workerCtx, fetchMonitorNote)
+	}
 	s.router = setupRoutes(s)
 
 	s.httpServer = &http.Server{
@@ -47,7 +67,7 @@ func (s *AppServer) Start(port string) error {
 	// 启动服务器的 goroutine
 	go func() {
 		logrus.Infof("启动 HTTP 服务器: %s", port)
-		if err := s.httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := s.httpServer.Serve(listener); err != nil && err != http.ErrServerClosed {
 			logrus.Errorf("服务器启动失败: %v", err)
 			os.Exit(1)
 		}

@@ -69,5 +69,6 @@ func setupRoutes(appServer *AppServer) *gin.Engine {
 		api.POST("/notifications/like", appServer.likeNotificationHandler)
 	}
 
+	registerWorkbench(router, api, appServer)
 	return router
 }

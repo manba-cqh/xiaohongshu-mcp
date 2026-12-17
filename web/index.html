@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>小红书评论监控</title>
+    <link rel="stylesheet" href="/web/style.css" />
+    <link rel="stylesheet" href="/web/monitor.css" />
+    <script defer src="/web/vendor/vue.js"></script>
+    <script defer src="/web/monitor.js"></script>
+    <script defer src="/web/app.js"></script>
+  </head>
+  <body>
+    <div id="app" v-cloak>
+      <header>
+        <div class="row wrap">
+          <b class="logo"><ico name="feather"></ico></b>
+          <h1>小红书评论监控</h1>
+          <button class="account" :aria-expanded="panel==='login'" @click="togglePanel('login')">
+            <ico name="circle-user-round"></ico>{{panel==='login'?'收起账号':login?'已登录':'账号登录'}}
+          </button>
+        </div>
+      </header>
+      <main class="wrap" :inert="!!busy" @click="moreOpen=false">
+        <section class="box stack login" v-if="panel==='login'">
+          <div class="row">
+            <h3 class="spacer">小红书账号 · {{username || status}}</h3>
+            <button class="plain" @click="togglePanel('login')" aria-label="关闭账号面板"><ico name="x"></ico></button>
+          </div>
+          <details :open="!!monitorError">
+            <summary>服务访问令牌（可选）</summary>
+            <input type="password" aria-label="服务访问令牌" v-model.trim="token" @change="loadMonitor" placeholder="仅启用 AUTH_TOKEN 时填写，刷新页面后清空">
+          </details>
+          <div class="row">
+            <button class="primary" v-if="!login" @click="auth('qrcode')"><ico name="qr-code"></ico>{{qr?'刷新二维码':'获取登录二维码'}}</button>
+            <button @click="auth('status')">检查登录状态</button>
+            <button class="plain" @click="auth('cookies')">清除登录信息</button>
+          </div>
+          <div v-if="qr" class="qr">
+            <img :src="qr" alt="小红书登录二维码">
+            <p>使用小红书 App 扫码并确认，再点击「检查登录状态」。</p>
+          </div>
+        </section>
+        <section class="monitor">
+            <div v-if="monitorError" class="message-error" role="alert">
+              {{monitorError}}<button @click="loadMonitor">重试</button>
+            </div>
+            <div v-if="!monitorState && !monitorError" class="empty">正在读取本地记录…</div>
+            <template v-if="monitorState">
+              <div class="row toolbar">
+                <div class="row spacer">
+                  <strong class="running" :class="{active:monitorState.enabled && activeNotes}">
+                    {{monitorState.enabled ? (activeNotes ? '监控中' : '等待笔记') : '已暂停'}}
+                  </strong>
+                  <button v-if="monitorState.enabled || activeNotes" class="plain toggle" @click="toggleMonitor">
+                    {{monitorState.enabled?'暂停监控':'启动监控'}}
+                  </button>
+                </div>
+                <button :aria-expanded="panel==='settings'" @click="togglePanel('settings')" title="检查间隔与钉钉通知">
+                  <ico name="settings"></ico>设置
+                </button>
+                <button class="primary" :aria-expanded="panel==='import'" @click="togglePanel('import')">
+                  <ico :name="panel==='import'?'x':'plus'"></ico>{{panel==='import'?'收起':'添加笔记'}}
+                </button>
+              </div>
+              <div class="message-error" role="alert" v-if="monitorState.warning">{{monitorState.warning}}</div>
+              <div v-if="panel==='settings'" class="box stack settings">
+                <div class="row">
+                  <strong class="spacer">检查间隔</strong>
+                  <button class="plain" @click="togglePanel('settings')" aria-label="关闭设置"><ico name="x"></ico></button>
+                </div>
+                <form class="row schedule" @submit.prevent="configureMonitor">
+                  <label>每篇 <input type="number" min="1" max="525600" step="1" required v-model.number="monitorMinutes"> 分钟</label>
+                  <button :disabled="monitorMinutes===monitorState.minutes">保存间隔</button>
+                </form>
+                <small>每分钟最多检查一篇。{{activeNotes}} 篇参与监控，每轮至少约 {{Math.max(activeNotes,monitorState.minutes)}} 分钟。</small>
+                <div class="row ding-panel">
+                  <ico name="bell"></ico>
+                  <div class="spacer">
+                    <strong>钉钉通知</strong>
+                    <small>{{monitorState.ding_configured ? (monitorState.ding_enabled ? '已开启 · 仅推送新增一级评论' : '已配置 · 通知关闭') : '未配置 · 默认关闭'}}</small>
+                  </div>
+                  <button class="plain" @click="dingEditing ? clearDingForm() : dingEditing=true">{{dingEditing?'取消':monitorState.ding_configured?'更换配置':'配置机器人'}}</button>
+                  <button type="button" role="switch" class="ding-switch" aria-label="钉钉通知" :aria-checked="!!monitorState.ding_enabled" :disabled="!monitorState.ding_configured || dingEditing" @click="toggleDing"></button>
+                </div>
+                <small v-if="monitorState.ding_status">最近推送 · {{monitorState.ding_status}}</small>
+                <form v-if="dingEditing" class="stack" @submit.prevent="saveDing" autocomplete="off">
+                  <label>机器人 Webhook<input type="password" required autocomplete="new-password" v-model.trim="dingWebhook" placeholder="https://oapi.dingtalk.com/robot/send?access_token=…"></label>
+                  <label>加签密钥<input type="password" required autocomplete="new-password" v-model.trim="dingSecret" placeholder="SEC 开头的密钥"></label>
+                  <div class="row">
+                    <small class="spacer">凭据保存在本机数据库，保存后不回显。更换配置会关闭通知，请确认目标群后再开启。</small>
+                    <button class="primary">保存配置</button>
+                  </div>
+                </form>
+                <details>
+                  <summary>监控说明</summary>
+                  <small>首次检查的历史评论记为已读。仅监控详情页展示的一级评论，可能漏检。关闭网页后，只要本地服务运行，监控就会继续。</small>
+                </details>
+              </div>
+              <form v-if="panel==='import'" class="box stack" @submit.prevent="addMonitorLinks">
+                <h3>批量添加笔记</h3>
+                <textarea v-model="monitorLinks" required rows="4" aria-label="笔记链接"
+                  placeholder="粘贴带 xsec_token 的小红书完整链接，每行一条"></textarea>
+                <div class="row">
+                  <small class="spacer">短链接请先用浏览器打开。重复导入会更新链接并保留历史评论。</small>
+                  <button class="primary" :disabled="!monitorLinks.trim()">加入名单</button>
+                </div>
+              </form>
+              <div class="inbox-head" ref="monitorResults">
+                <div class="message-tabs">
+                  <button :aria-pressed="monitorView==='comments'" @click="monitorView='comments'">最新评论<em class="badge" v-if="monitorState.unread" :aria-label="monitorState.unread+' 条未读'">{{monitorState.unread}}</em></button>
+                  <button :aria-pressed="monitorView==='notes'" @click="monitorView='notes'">监控名单 <span>{{monitorState.notes.length}}</span></button>
+                </div>
+                <div class="row tools">
+                  <button class="plain" @click="refreshMonitor" :disabled="monitorRefreshing" aria-label="刷新记录" :title="'刷新本地记录，上次刷新 '+monitorUpdated">
+                    <ico name="refresh-cw"></ico><span>{{monitorRefreshing?'刷新中…':'刷新'}}</span>
+                  </button>
+                  <div class="more" v-if="monitorView==='comments' && monitorState.total" @focusout="!$event.currentTarget.contains($event.relatedTarget) && (moreOpen=false)">
+                    <button class="plain" @click.stop="moreOpen=!moreOpen" :aria-expanded="moreOpen" aria-label="更多操作" title="批量标为已读、导出"><ico name="more"></ico></button>
+                    <div v-if="moreOpen" class="menu box">
+                      <button class="plain" @click="markMonitorRead">{{hasFilters?'筛选结果标为已读':'全部标为已读'}}</button>
+                      <button class="plain" @click="exportMonitor">导出本页 CSV</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <button v-if="failedNotes && monitorView==='comments'" class="plain problem" @click="monitorView='notes';noteQuery=''">{{failedNotes}} 篇检查失败，查看名单 ›</button>
+              <template v-if="monitorView==='notes'">
+                <input v-if="monitorState.notes.length" class="note-query" type="search" v-model="noteQuery" aria-label="查找笔记" placeholder="查找标题、作者或笔记 ID">
+                <div class="box message-list">
+                  <div v-if="!filteredNotes.length" class="empty"><ico name="notebook-text"></ico>{{monitorState.notes.length?'没有匹配的笔记':'还没有添加笔记'}}</div>
+                  <div v-for="n in filteredNotes" :key="n.id" class="watch-note row">
+                    <div class="spacer">
+                      <strong>{{n.title||n.id}}</strong>
+                      <small>{{n.author||'待获取作者'}} · {{n.checked?'上次成功 '+messageTime(n.checked,true):'尚未完成首次检查'}}</small>
+                      <small class="problem" v-if="n.problem">{{n.problem}}</small>
+                    </div>
+                    <span class="watch-status" :class="{live:monitorState.enabled && !n.paused && !n.problem}">{{n.paused?'单篇暂停':!monitorState.enabled?'已暂停':n.problem?'检查失败':n.checked?'监控中':'排队中'}}</span>
+                    <div class="row">
+                      <button @click="showNoteComments(n)">评论 <em v-if="n.unread" class="badge">{{n.unread}}</em></button>
+                      <button v-if="n.problem && !monitorState.enabled && !n.paused" @click="retryMonitor(n)">单次重试</button>
+                      <button @click="monitorUpdate('pause',{id:n.id,paused:!n.paused})">{{n.paused?'恢复':'暂停'}}</button>
+                      <button class="plain" aria-label="移除笔记" @click="removeMonitor(n)"><ico name="trash-2"></ico></button>
+                    </div>
+                  </div>
+                </div>
+              </template>
+              <template v-else>
+                <form v-if="monitorState.notes.length" class="filters" @submit.prevent="filterMonitor()">
+                  <select v-model="monitorNote" @change="filterMonitor()" aria-label="按笔记筛选">
+                    <option value="">全部笔记</option>
+                    <option v-for="n in monitorState.notes" :key="n.id" :value="n.id">{{n.title||n.id}}</option>
+                  </select>
+                  <div class="search">
+                    <input type="search" v-model="monitorQuery" aria-label="搜索评论" placeholder="搜索评论" @input="!$event.target.value && monitorKeyword && filterMonitor()">
+                    <button class="plain" aria-label="搜索"><ico name="search"></ico></button>
+                  </div>
+                  <button type="button" class="unread" :aria-pressed="monitorUnread" @click="monitorUnread=!monitorUnread;filterMonitor()">仅未读</button>
+                </form>
+                <div v-if="hasFilters" class="row results">
+                  <small>匹配 {{monitorState.total}} 条</small>
+                  <button class="plain" @click="showNoteComments()">清除筛选</button>
+                </div>
+                <div class="box message-list">
+                  <div v-if="!monitorState.comments.length" class="empty">
+                    <ico name="inbox"></ico>{{!monitorState.notes.length?'添加笔记后，评论会显示在这里':hasFilters?(monitorUnread && !monitorKeyword && !monitorNote?'暂无未读评论':'没有匹配的评论'):monitorState.enabled?'等待首次检查':'启动监控后即可查看评论'}}
+                  </div>
+                  <div class="message" v-for="c in monitorState.comments" :key="c.seq">
+                    <b class="avatar">{{Array.from(c.nickname||'用')[0]}}</b>
+                    <div class="message-body">
+                      <div class="message-by"><strong>{{c.nickname||'小红书用户'}}</strong>
+                        <em v-if="c.unread" class="badge">新</em>
+                        <time :title="messageTime(c.created)">{{messageTime(c.created,true)||'时间未知'}}</time>
+                      </div>
+                      <p>{{c.body}}</p>
+                      <div class="row source">
+                        <button v-if="!monitorNote" class="related" :title="'只看这篇笔记 · '+(monitoredNotes[c.note].title||c.note)" @click="showNoteComments(monitoredNotes[c.note])">
+                          <ico name="notebook-text"></ico>
+                          <span>{{monitoredNotes[c.note].title||c.note}}</span>
+                        </button>
+                        <button v-if="c.unread" class="plain" @click="monitorUpdate('read',{seq:c.seq})">标为已读</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div class="row pager" v-if="monitorState.total>50">
+                  <button :disabled="!monitorOffset" @click="changeMonitorPage(monitorOffset-50)">上一页</button>
+                  {{monitorOffset/50+1}} / {{Math.ceil(monitorState.total/50)}} · 共 {{monitorState.total}} 条
+                  <button :disabled="monitorOffset+50>=monitorState.total" @click="changeMonitorPage(monitorOffset+50)">下一页</button>
+                </div>
+              </template>
+            </template>
+          </section>
+      </main>
+      <div class="busy" v-if="busy"><span>{{busy}}…</span></div>
+      <button
+        v-else-if="error||toast"
+        role="status"
+        class="notice"
+        :class="{error}"
+        @click="error=toast=''"
+      >
+        {{error||toast}} ×
+      </button>
+    </div>
+  </body>
+</html>
+
